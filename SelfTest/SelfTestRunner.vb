@@ -304,7 +304,7 @@ Partial Public Module SelfTestRunner
                 .VolumeLabel = "BACKUP", .LastKnownRootPath = "E:\"},
             New DriveRecord With {
                 .PhysicalLabel = "NAS共有", .VolumeSerial = "",
-                .LastKnownRootPath = "\\nas03\一時保存"}
+                .LastKnownRootPath = "\\nas\share"}
         }
 
         Dim matched = VolumeIdentity.FindMatchingDrive(drives, "1a2b3c4d", "F:\")
@@ -313,11 +313,11 @@ Partial Public Module SelfTestRunner
         Check("ボリューム追従: 未知のシリアルは不一致",
               VolumeIdentity.FindMatchingDrive(drives, "FFFFFFFF", "G:\") Is Nothing)
         Dim uncMatched = VolumeIdentity.FindMatchingDrive(
-            drives, "", "\\nas03\一時保存\")
+            drives, "", "\\nas\share\")
         Check("ボリューム追従: UNCはパスで一致",
               uncMatched IsNot Nothing AndAlso uncMatched.PhysicalLabel = "NAS共有")
         Check("ボリューム追従: 別のUNCは不一致",
-              VolumeIdentity.FindMatchingDrive(drives, "", "\\nas03\別共有") Is Nothing)
+              VolumeIdentity.FindMatchingDrive(drives, "", "\\nas\other") Is Nothing)
 
         Dim folderDrives As New List(Of DriveRecord) From {
             New DriveRecord With {

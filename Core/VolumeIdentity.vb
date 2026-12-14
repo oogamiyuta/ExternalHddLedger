@@ -29,7 +29,7 @@ Public Module VolumeIdentity
         Try
             Dim root = Path.GetPathRoot(Path.GetFullPath(rootPath))
             If String.IsNullOrEmpty(root) Then Return ("", "")
-            ' UNCパス(\\nas03\共有 等)はボリューム情報を取れないことが多い
+            ' UNCパス(\\nas\share 等)はボリューム情報を取れないことが多い
             If root.StartsWith("\\") Then Return ("", "")
 
             Dim nameBuf As New StringBuilder(261)

@@ -22,7 +22,7 @@ Public Class DriveRecord
     Public Property VolumeSerial As String = ""
     ''' <summary>ボリュームラベル。取得できない場合は空。</summary>
     Public Property VolumeLabel As String = ""
-    ''' <summary>最後に確認した索引ルート(E:\ や \\nas03\共有 等)。ドライブ文字が変わったら追従更新する。</summary>
+    ''' <summary>最後に確認した索引ルート(E:\ や \\nas\share 等)。ドライブ文字が変わったら追従更新する。</summary>
     Public Property LastKnownRootPath As String = ""
     Public Property TotalBytes As Long
     Public Property FreeBytes As Long
