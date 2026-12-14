@@ -1,0 +1,23 @@
+# ビルド出力
+[Bb]in/
+[Oo]bj/
+publish/
+selftest-output*/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.userosscache
+
+# インストーラー出力
+Installer/Debug/
+Installer/Release/
+*.msi
+
+# 台帳・設定(実データやWebhook URLを含みうるためコミットしない)
+ledger.json
+settings.json
+
+# Visual Studio変換ログ
+UpgradeLog*.htm

@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.sln text eol=crlf
+*.vdproj text eol=crlf
+*.vb text eol=crlf

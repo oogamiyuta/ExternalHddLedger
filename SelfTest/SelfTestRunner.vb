@@ -1,0 +1,349 @@
+Imports System.IO
+Imports System.Text
+Imports System.Text.Json
+
+''' <summary>
+''' 自動検証(--selftest)。一時フォルダだけを使い、実ドライブは走査しない。
+''' 索引作成、未接続状態での検索、表記ゆれ検索、保存/読み込み、ボリューム追従と、
+''' 無料版では3台制限、有料版では重複検出・差分索引等を機械判定する。
+''' 有料版のテスト本体は有料版側の SelfTestPro.vb にある。
+''' 全合格なら終了コード0、1件でも不合格なら1。
+''' </summary>
+Partial Public Module SelfTestRunner
+
+    Private Class Result
+        Public Name As String
+        Public Passed As Boolean
+        Public Detail As String
+    End Class
+
+    Private ReadOnly _results As New List(Of Result)
+    Private _outputDir As String
+    Private _workDir As String
+
+    Public Function Run(outputDir As String) As Integer
+        _outputDir = Path.GetFullPath(outputDir)
+        _workDir = Path.Combine(_outputDir, "work")
+        Directory.CreateDirectory(_outputDir)
+        _results.Clear()
+        Try
+            PrepareWorkFolders()
+            TestNormalize()
+            TestEditionGates()
+            TestIndexAndSearch()
+#If Not PRO Then
+            TestFreeDriveLimit()
+#End If
+            TestSaveLoadRoundTrip()
+            TestOfflineSearch()
+#If PRO Then
+            TestProFeatures()
+            TestDifferentialIndex()
+#End If
+            TestVolumeMatching()
+            TestRemoveDrive()
+        Catch ex As Exception
+            Record("selftest全体の実行", False,
+                   $"予期しない例外: {ex.GetType().Name}: {ex.Message}")
+        End Try
+
+        Dim passed = _results.Where(Function(r) r.Passed).Count()
+        Dim failed = _results.Count - passed
+        Dim sb As New StringBuilder()
+        sb.AppendLine($"外付けHDD索引台帳({EditionGate.DisplayName()}) selftest {DateTime.Now:yyyy-MM-dd HH:mm:ss}")
+        sb.AppendLine($"出力先: {_outputDir}")
+        sb.AppendLine(New String("-"c, 60))
+        For Each r In _results
+            sb.AppendLine($"[{If(r.Passed, "PASS", "FAIL")}] {r.Name}" &
+                          If(String.IsNullOrEmpty(r.Detail), "", $" - {r.Detail}"))
+        Next
+        sb.AppendLine(New String("-"c, 60))
+        sb.AppendLine($"合格 {passed} / 全{_results.Count} 件、不合格 {failed} 件")
+        sb.AppendLine(If(failed = 0, "結果: 全項目合格", "結果: 不合格あり"))
+
+        Dim logText = sb.ToString()
+        File.WriteAllText(Path.Combine(_outputDir, "selftest.log"),
+                          logText, New UTF8Encoding(False))
+        Try
+            Console.WriteLine(logText)
+        Catch
+            ' GUIアプリのためコンソールが無い場合はログファイルのみ
+        End Try
+        Return If(failed = 0, 0, 1)
+    End Function
+
+    ' ---------------- 判定ヘルパー ----------------
+
+    Private Sub Record(name As String, passed As Boolean, Optional detail As String = "")
+        _results.Add(New Result With {.Name = name, .Passed = passed, .Detail = detail})
+    End Sub
+
+    Private Sub Check(name As String, condition As Boolean, Optional detail As String = "")
+        Record(name, condition, detail)
+    End Sub
+
+    Private Sub CheckEqual(Of T)(name As String, expected As T, actual As T)
+        Dim ok = EqualityComparer(Of T).Default.Equals(expected, actual)
+        Record(name, ok, If(ok, "", $"期待=[{expected}] 実際=[{actual}]"))
+    End Sub
+
+    ' ---------------- テストデータ ----------------
+
+    Private _driveA As String
+    Private _driveB As String
+    Private _driveC As String
+    Private _driveD As String
+    Private _service As LedgerService
+
+    Private Sub PrepareWorkFolders()
+        If Directory.Exists(_workDir) Then Directory.Delete(_workDir, True)
+        _driveA = Path.Combine(_workDir, "driveA")
+        _driveB = Path.Combine(_workDir, "driveB")
+        _driveC = Path.Combine(_workDir, "driveC")
+        _driveD = Path.Combine(_workDir, "driveD")
+
+        ' A: ゼロ埋め巻数、半角カナ、重複候補
+        WriteFile(_driveA, "漫画\テスト作品 第01巻.zip", New String("a"c, 100))
+        WriteFile(_driveA, "写真\ｶﾀｶﾅ写真.jpg", New String("b"c, 50))
+        WriteFile(_driveA, "readme.txt", "hello")
+        WriteFile(_driveA, "共通\重複ファイル.bin", New String("x"c, 64))
+
+        ' B: ひらがな表記+ゼロ埋めなし(表記ゆれでAと同名扱い)、重複候補
+        WriteFile(_driveB, "漫画\てすと作品 第1巻.zip", New String("c"c, 100))
+        WriteFile(_driveB, "共通\重複ファイル.bin", New String("y"c, 64))
+        WriteFile(_driveB, "動画\サンプル動画.mp4", New String("d"c, 200))
+
+        ' C: 長音・中点、全角英数
+        WriteFile(_driveC, "音楽\サンプル・ソング.mp3", New String("e"c, 80))
+        WriteFile(_driveC, "ＡＢＣファイル.txt", "abc")
+
+        ' D: 無料版の4台目用
+        WriteFile(_driveD, "その他\四台目.txt", "fourth")
+
+        _service = New LedgerService(New LedgerData())
+    End Sub
+
+    Private Sub WriteFile(root As String, relativePath As String, contents As String)
+        Dim fullPath = Path.Combine(root, relativePath)
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath))
+        File.WriteAllText(fullPath, contents, New UTF8Encoding(False))
+    End Sub
+
+    ' ---------------- 1. 表記ゆれ正規化 ----------------
+
+    Private Sub TestNormalize()
+        CheckEqual("正規化: カタカナとひらがな",
+                   JapaneseNormalize.Normalize("テスト作品"),
+                   JapaneseNormalize.Normalize("てすと作品"))
+        CheckEqual("正規化: 半角カナと全角カナ",
+                   JapaneseNormalize.Normalize("ｶﾀｶﾅ"),
+                   JapaneseNormalize.Normalize("カタカナ"))
+        CheckEqual("正規化: 全角英数と半角英数",
+                   JapaneseNormalize.Normalize("ＡＢＣ１２３"),
+                   JapaneseNormalize.Normalize("abc123"))
+        CheckEqual("正規化: 小書きかな",
+                   JapaneseNormalize.Normalize("きょう"),
+                   JapaneseNormalize.Normalize("きよう"))
+        CheckEqual("正規化: 長音と中点",
+                   JapaneseNormalize.Normalize("サンプル・ソング"),
+                   JapaneseNormalize.Normalize("さんぷるそんぐ"))
+        CheckEqual("正規化: 数字のゼロ埋め",
+                   JapaneseNormalize.Normalize("第01巻"),
+                   JapaneseNormalize.Normalize("第1巻"))
+        CheckEqual("正規化: 空白と区切り記号",
+                   JapaneseNormalize.Normalize("My File-Name_test"),
+                   JapaneseNormalize.Normalize("myfilename test"))
+        CheckEqual("容量表示: GB", "1.5GB",
+                   JapaneseNormalize.FormatBytes(CLng(1.5 * 1024 * 1024 * 1024)))
+        CheckEqual("容量表示: 0はハイフン", "-",
+                   JapaneseNormalize.FormatBytes(0))
+    End Sub
+
+    ' ---------------- 2. 無料版/有料版の制限 ----------------
+
+    Private Sub TestEditionGates()
+#If PRO Then
+        Check("有料版: IsProが真", EditionGate.IsPro)
+        CheckEqual("有料版: 上限は無制限(-1)", -1, EditionGate.MaxDrives)
+        Check("有料版: 100台登録済みでも追加可", EditionGate.CanAddDrive(100))
+        Check("有料版: 重複検出が使える", EditionGate.CanDetectDuplicates)
+        Check("有料版: 差分索引が使える", EditionGate.CanDifferentialIndex)
+        Check("有料版: ラベル印刷が使える", EditionGate.CanPrintLabels)
+        Check("有料版: Discord通知が使える", EditionGate.CanDiscordNotify)
+#Else
+        Check("無料版: IsProが偽", Not EditionGate.IsPro)
+        CheckEqual("無料版: 上限は3台", 3, EditionGate.MaxDrives)
+        Check("無料版: 2台登録済みなら追加可", EditionGate.CanAddDrive(2))
+        Check("無料版: 3台登録済みなら追加不可", Not EditionGate.CanAddDrive(3))
+        Check("無料版: 重複検出は不可", Not EditionGate.CanDetectDuplicates)
+        Check("無料版: 差分索引は不可", Not EditionGate.CanDifferentialIndex)
+        Check("無料版: ラベル印刷は不可", Not EditionGate.CanPrintLabels)
+        Check("無料版: Discord通知は不可", Not EditionGate.CanDiscordNotify)
+        Check("無料版: 案内文に有料版と価格が入る",
+              EditionGate.ProOnlyMessage("重複検出").Contains("有料版(980円)"))
+#End If
+    End Sub
+
+    ' ---------------- 3. 索引作成と検索 ----------------
+
+    Private Sub TestIndexAndSearch()
+        Dim resultA = _service.AddOrRefreshDrive(_driveA, "棚1-ケースA")
+        Dim resultB = _service.AddOrRefreshDrive(_driveB, "棚1-ケースB")
+        Dim resultC = _service.AddOrRefreshDrive(_driveC, "棚2-ケースC")
+
+        Check("索引: A登録成功", resultA.Success, resultA.Message)
+        Check("索引: B登録成功", resultB.Success, resultB.Message)
+        Check("索引: C登録成功", resultC.Success, resultC.Message)
+        CheckEqual("索引: Aのファイル数", 4, resultA.Drive.Entries.Count)
+        CheckEqual("索引: Bのファイル数", 3, resultB.Drive.Entries.Count)
+        CheckEqual("索引: Cのファイル数", 2, resultC.Drive.Entries.Count)
+        Check("索引: 物理ラベルを保持", resultA.Drive.PhysicalLabel = "棚1-ケースA")
+        Check("索引: 最終索引日時が入る", resultA.Drive.LastIndexedAt.HasValue)
+        Check("索引: 初回索引は差分索引にならない",
+              resultA.Index IsNot Nothing AndAlso Not resultA.Index.WasDifferential)
+
+        Dim hits = _service.Search("てすと作品")
+        CheckEqual("検索: ひらがな検索でA/B両方ヒット", 2, hits.Count)
+        Check("検索: 結果に物理ラベルが付く",
+              hits.Any(Function(h) h.Drive.PhysicalLabel = "棚1-ケースA") AndAlso
+              hits.Any(Function(h) h.Drive.PhysicalLabel = "棚1-ケースB"))
+
+        CheckEqual("検索: 全角カナで半角カナのファイルがヒット",
+                   1, _service.Search("カタカナ写真").Count)
+        CheckEqual("検索: 半角英字で全角英数のファイルがヒット",
+                   1, _service.Search("abc").Count)
+        CheckEqual("検索: 長音なし表記でヒット",
+                   1, _service.Search("さんぷるそんぐ").Count)
+        CheckEqual("検索: ゼロ埋めなし巻数で両方ヒット",
+                   2, _service.Search("第1巻").Count)
+        CheckEqual("検索: フォルダ名でもヒット",
+                   2, _service.Search("漫画").Count)
+        CheckEqual("検索: 無い名前は0件",
+                   0, _service.Search("存在しないファイル名xyz").Count)
+        CheckEqual("検索: 空の検索語は0件", 0, _service.Search("").Count)
+    End Sub
+
+#If Not PRO Then
+    ' ---------------- 4. 無料版3台制限 ----------------
+
+    Private Sub TestFreeDriveLimit()
+        CheckEqual("制限: 登録済みは3台", 3, _service.Data.Drives.Count)
+        Dim resultD = _service.AddOrRefreshDrive(_driveD, "棚3-ケースD")
+        Check("制限: 無料版の4台目は拒否", Not resultD.Success, resultD.Message)
+        Check("制限: 拒否理由に上限が書かれている",
+              resultD.Message.Contains("3台"))
+        CheckEqual("制限: 拒否後も3台のまま", 3, _service.Data.Drives.Count)
+
+        ' 登録済みドライブの再索引は上限に達していても可能
+        Dim refresh = _service.RefreshDrive(_service.Data.Drives(0))
+        Check("制限: 登録済みの再索引は可能", refresh.Success, refresh.Message)
+    End Sub
+
+#End If
+
+    ' ---------------- 5. 保存/読み込み ----------------
+
+    Private Sub TestSaveLoadRoundTrip()
+        Dim storeDir = Path.Combine(_workDir, "store")
+        Dim store As New LedgerStore(storeDir)
+        store.SaveLedger(_service.Data)
+        Check("保存: ledger.jsonが作られる", File.Exists(store.LedgerPath))
+
+        Dim loaded = store.LoadLedger()
+        CheckEqual("保存: 読み込み後の台数", 3, loaded.Drives.Count)
+        Dim loadedA = loaded.Drives.First(Function(d) d.PhysicalLabel = "棚1-ケースA")
+        CheckEqual("保存: 読み込み後のファイル数", 4, loadedA.Entries.Count)
+        Check("保存: 正規化済み名前も保持",
+              loadedA.Entries.All(Function(e) e.NormalizedName.Length > 0))
+
+        Dim loadedService As New LedgerService(loaded)
+        CheckEqual("保存: 読み込み直後でも検索できる",
+                   2, loadedService.Search("てすと作品").Count)
+
+        Dim settings As New AppSettings With {
+            .DiscordWebhookUrl = "https://example.invalid/webhook",
+            .NotifyOnIndexComplete = True}
+        store.SaveSettings(settings)
+        Dim loadedSettings = store.LoadSettings()
+        Check("保存: 設定の往復",
+              loadedSettings.DiscordWebhookUrl = settings.DiscordWebhookUrl AndAlso
+              loadedSettings.NotifyOnIndexComplete)
+    End Sub
+
+    ' ---------------- 6. 未接続状態での検索 ----------------
+
+    Private Sub TestOfflineSearch()
+        Dim offlinePath = _driveB & "_offline"
+        Directory.Move(_driveB, offlinePath)
+        Try
+            Dim driveB = _service.Data.Drives.First(
+                Function(d) d.PhysicalLabel = "棚1-ケースB")
+            Check("未接続: 接続状態が未接続になる", Not driveB.IsConnected())
+
+            Dim hits = _service.Search("サンプル動画")
+            CheckEqual("未接続: 未接続ドライブの索引から検索できる", 1, hits.Count)
+            Check("未接続: 結果が未接続として返る",
+                  hits.Count = 1 AndAlso Not hits(0).IsConnected)
+            Check("未接続: どのドライブか分かる",
+                  hits.Count = 1 AndAlso hits(0).Drive.PhysicalLabel = "棚1-ケースB")
+
+            Dim refresh = _service.RefreshDrive(driveB)
+            Check("未接続: 再索引は失敗を返す(台帳は消えない)",
+                  Not refresh.Success AndAlso driveB.Entries.Count = 3)
+        Finally
+            Directory.Move(offlinePath, _driveB)
+        End Try
+    End Sub
+
+    ' ---------------- 9. ボリューム追従 ----------------
+
+    Private Sub TestVolumeMatching()
+        Dim drives As New List(Of DriveRecord) From {
+            New DriveRecord With {
+                .PhysicalLabel = "棚9", .VolumeSerial = "1A2B3C4D",
+                .VolumeLabel = "BACKUP", .LastKnownRootPath = "E:\"},
+            New DriveRecord With {
+                .PhysicalLabel = "NAS共有", .VolumeSerial = "",
+                .LastKnownRootPath = "\\nas03\一時保存"}
+        }
+
+        Dim matched = VolumeIdentity.FindMatchingDrive(drives, "1a2b3c4d", "F:\")
+        Check("ボリューム追従: 文字が変わってもシリアルで一致",
+              matched IsNot Nothing AndAlso matched.PhysicalLabel = "棚9")
+        Check("ボリューム追従: 未知のシリアルは不一致",
+              VolumeIdentity.FindMatchingDrive(drives, "FFFFFFFF", "G:\") Is Nothing)
+        Dim uncMatched = VolumeIdentity.FindMatchingDrive(
+            drives, "", "\\nas03\一時保存\")
+        Check("ボリューム追従: UNCはパスで一致",
+              uncMatched IsNot Nothing AndAlso uncMatched.PhysicalLabel = "NAS共有")
+        Check("ボリューム追従: 別のUNCは不一致",
+              VolumeIdentity.FindMatchingDrive(drives, "", "\\nas03\別共有") Is Nothing)
+
+        Dim folderDrives As New List(Of DriveRecord) From {
+            New DriveRecord With {
+                .PhysicalLabel = "漫画フォルダ", .VolumeSerial = "1A2B3C4D",
+                .LastKnownRootPath = "E:\漫画"}
+        }
+        Dim folderMatched = VolumeIdentity.FindMatchingDrive(
+            folderDrives, "1A2B3C4D", "F:\漫画")
+        Check("ボリューム追従: 同じフォルダは文字変更に追従",
+              folderMatched IsNot Nothing AndAlso
+              folderMatched.PhysicalLabel = "漫画フォルダ")
+        Check("ボリューム追従: 同じドライブ内の別フォルダは別対象",
+              VolumeIdentity.FindMatchingDrive(
+                  folderDrives, "1A2B3C4D", "E:\写真") Is Nothing)
+    End Sub
+
+    ' ---------------- 10. 台帳から削除 ----------------
+
+    Private Sub TestRemoveDrive()
+        Dim service As New LedgerService(New LedgerData())
+        Dim added = service.AddOrRefreshDrive(_driveD, "棚3-ケースD")
+        Check("削除: 削除用に登録できる", added.Success, added.Message)
+        Dim result = service.RemoveDrive(added.Drive)
+        Check("削除: 台帳から削除できる", result.Success, result.Message)
+        CheckEqual("削除: 残り0台", 0, service.Data.Drives.Count)
+        Check("削除: 実ファイルは消えていない",
+              File.Exists(Path.Combine(_driveD, "その他\四台目.txt")))
+    End Sub
+End Module
