@@ -36,6 +36,7 @@ Public Module Indexer
                                     Optional progress As Action(Of IndexProgress) = Nothing,
                                     Optional cancellationToken As CancellationToken = Nothing) As (Entries As List(Of FileEntry), Result As IndexResult)
         Dim enumerated = EnumerateEntries(rootPath, progress, cancellationToken)
+        cancellationToken.ThrowIfCancellationRequested()
         Dim result As New IndexResult With {
             .WasDifferential = True,
             .Skipped = enumerated.Skipped,
@@ -51,6 +52,7 @@ Public Module Indexer
         Dim entries As New List(Of FileEntry)
         Dim seen As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
         For Each fresh In enumerated.Entries
+            cancellationToken.ThrowIfCancellationRequested()
             seen.Add(fresh.RelativePath)
             Dim old As FileEntry = Nothing
             Dim hasOld = previousByPath.TryGetValue(fresh.RelativePath, old)
@@ -65,11 +67,30 @@ Public Module Indexer
         Next
 
         If previous IsNot Nothing Then
+            ' 読めなかったサブツリー配下の前回索引は、削除とみなさず保持する
+            ' (一時的なアクセス不可で未接続検索用の索引を失わないため)
+            Dim retained = RetainInaccessible(previous, seen,
+                                              enumerated.InaccessiblePaths)
+            For Each e In retained
+                entries.Add(e)
+                result.Unchanged += 1
+            Next
+            If retained.Count > 0 Then
+                result.SkipLog.Add(
+                    $"読めなかった場所の前回索引を{retained.Count}件保持しました。")
+            End If
+            Dim retainedPaths As New HashSet(Of String)(
+                retained.Select(Function(e) e.RelativePath),
+                StringComparer.OrdinalIgnoreCase)
             For Each e In previous
-                If Not seen.Contains(e.RelativePath) Then result.Removed += 1
+                If Not seen.Contains(e.RelativePath) AndAlso
+                   Not retainedPaths.Contains(e.RelativePath) Then
+                    result.Removed += 1
+                End If
             Next
         End If
 
+        cancellationToken.ThrowIfCancellationRequested()
         result.TotalFiles = entries.Count
         Return (entries, result)
     End Function
@@ -79,15 +100,41 @@ Public Module Indexer
     ''' アクセスできないフォルダ/ファイル、システムファイル、
     ''' ジャンクション等の再解析ポイントは理由をログに残して飛ばす(例外で止めない)。
     ''' </summary>
+    ''' <summary>
+    ''' 読めなかった場所(inaccessiblePaths: 相対パスの前方一致)配下にある
+    ''' 前回索引エントリのうち、今回見えなかったものを保持対象として返す。
+    ''' </summary>
+    Friend Function RetainInaccessible(previous As List(Of FileEntry),
+                                       seen As HashSet(Of String),
+                                       inaccessiblePaths As List(Of String)) As List(Of FileEntry)
+        Dim retained As New List(Of FileEntry)
+        If previous Is Nothing OrElse inaccessiblePaths Is Nothing OrElse
+           inaccessiblePaths.Count = 0 Then Return retained
+        For Each e In previous
+            If seen.Contains(e.RelativePath) Then Continue For
+            For Each prefix In inaccessiblePaths
+                If prefix.Length = 0 OrElse
+                   e.RelativePath.Equals(prefix, StringComparison.OrdinalIgnoreCase) OrElse
+                   e.RelativePath.StartsWith(prefix & "\",
+                                             StringComparison.OrdinalIgnoreCase) Then
+                    retained.Add(e)
+                    Exit For
+                End If
+            Next
+        Next
+        Return retained
+    End Function
+
     Friend Function EnumerateEntries(rootPath As String,
                                      progress As Action(Of IndexProgress),
-                                     cancellationToken As CancellationToken) As (Entries As List(Of FileEntry), Skipped As Integer, SkipLog As List(Of String))
+                                     cancellationToken As CancellationToken) As (Entries As List(Of FileEntry), Skipped As Integer, SkipLog As List(Of String), InaccessiblePaths As List(Of String))
         If Not Directory.Exists(rootPath) Then
             Throw New DirectoryNotFoundException($"索引対象が見つかりません: {rootPath}")
         End If
 
         Dim entries As New List(Of FileEntry)
         Dim skipLog As New List(Of String)
+        Dim inaccessiblePaths As New List(Of String)
         Dim skipped = 0
         Dim scanned = 0
 
@@ -105,17 +152,9 @@ Public Module Indexer
             cancellationToken.ThrowIfCancellationRequested()
             Dim currentDir = pending.Pop()
 
-            Dim files As String() = Nothing
+            ' 大量ファイルでもメモリに全パスを溜めないようストリーム列挙する
             Try
-                files = Directory.GetFiles(currentDir)
-            Catch ex As Exception When TypeOf ex Is UnauthorizedAccessException OrElse
-                                       TypeOf ex Is IOException
-                logSkip(RelativeOrSelf(rootPath, currentDir),
-                        $"フォルダを読めません({ex.GetType().Name})")
-                Continue While
-            End Try
-
-            For Each fullPath In files
+            For Each fullPath In Directory.EnumerateFiles(currentDir)
                 cancellationToken.ThrowIfCancellationRequested()
                 Dim relative = Path.GetRelativePath(rootPath, fullPath)
                 Try
@@ -135,6 +174,7 @@ Public Module Indexer
                 Catch ex As Exception When TypeOf ex Is UnauthorizedAccessException OrElse
                                            TypeOf ex Is IOException
                     logSkip(relative, $"ファイル情報を読めません({ex.GetType().Name})")
+                    inaccessiblePaths.Add(relative)
                 End Try
 
                 scanned += 1
@@ -145,17 +185,16 @@ Public Module Indexer
                 End If
             Next
 
-            Dim subDirs As String() = Nothing
-            Try
-                subDirs = Directory.GetDirectories(currentDir)
             Catch ex As Exception When TypeOf ex Is UnauthorizedAccessException OrElse
                                        TypeOf ex Is IOException
                 logSkip(RelativeOrSelf(rootPath, currentDir),
-                        $"サブフォルダ一覧を読めません({ex.GetType().Name})")
+                        $"フォルダを読めません({ex.GetType().Name})")
+                inaccessiblePaths.Add(RelativePrefix(rootPath, currentDir))
                 Continue While
             End Try
 
-            For Each subDir In subDirs
+            Try
+            For Each subDir In Directory.EnumerateDirectories(currentDir)
                 Try
                     Dim dirInfo As New DirectoryInfo(subDir)
                     If (dirInfo.Attributes And FileAttributes.ReparsePoint) =
@@ -175,8 +214,15 @@ Public Module Indexer
                                            TypeOf ex Is IOException
                     logSkip(Path.GetRelativePath(rootPath, subDir),
                             $"フォルダ情報を読めません({ex.GetType().Name})")
+                    inaccessiblePaths.Add(Path.GetRelativePath(rootPath, subDir))
                 End Try
             Next
+            Catch ex As Exception When TypeOf ex Is UnauthorizedAccessException OrElse
+                                       TypeOf ex Is IOException
+                logSkip(RelativeOrSelf(rootPath, currentDir),
+                        $"サブフォルダ一覧を読めません({ex.GetType().Name})")
+                inaccessiblePaths.Add(RelativePrefix(rootPath, currentDir))
+            End Try
         End While
 
         If skipped > skipLog.Count Then
@@ -186,7 +232,13 @@ Public Module Indexer
             progress(New IndexProgress With {
                 .Scanned = scanned, .Skipped = skipped, .CurrentPath = ""})
         End If
-        Return (entries, skipped, skipLog)
+        Return (entries, skipped, skipLog, inaccessiblePaths)
+    End Function
+
+    ''' <summary>保持判定用の相対プレフィックス。ルート自体なら空文字(全体が対象)。</summary>
+    Private Function RelativePrefix(rootPath As String, fullPath As String) As String
+        Dim relative = Path.GetRelativePath(rootPath, fullPath)
+        Return If(relative = ".", "", relative)
     End Function
 
     Private Function RelativeOrSelf(rootPath As String, fullPath As String) As String

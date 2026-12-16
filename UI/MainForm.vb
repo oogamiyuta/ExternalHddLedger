@@ -361,12 +361,12 @@ Partial Public Class MainForm
         Dim filter As New SearchFilter With {
             .Query = _searchBox.Text.Trim(),
             .Extensions = SearchFilter.ParseExtensions(_extBox.Text)}
-        Dim minMb As Double, maxMb As Double
-        If Double.TryParse(_minSizeBox.Text.Trim(), minMb) AndAlso minMb >= 0 Then
-            filter.MinSizeBytes = CLng(minMb * 1024 * 1024)
-        End If
-        If Double.TryParse(_maxSizeBox.Text.Trim(), maxMb) AndAlso maxMb >= 0 Then
-            filter.MaxSizeBytes = CLng(maxMb * 1024 * 1024)
+        If Not SearchFilter.TryParseMegabytes(_minSizeBox.Text,
+                                              filter.MinSizeBytes) OrElse
+           Not SearchFilter.TryParseMegabytes(_maxSizeBox.Text,
+                                              filter.MaxSizeBytes) Then
+            SetStatus("サイズ(MB)の入力が正しくありません。0以上の数値を入れてください。")
+            Return
         End If
         If _fromDate.Checked Then
             filter.ModifiedFromUtc = _fromDate.Value.Date.ToUniversalTime()

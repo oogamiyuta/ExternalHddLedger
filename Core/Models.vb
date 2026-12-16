@@ -139,6 +139,23 @@ Public Class SearchFilter
                ModifiedToUtc.HasValue OrElse Not String.IsNullOrEmpty(DriveId)
     End Function
 
+    ''' <summary>
+    ''' MB表記のサイズ入力をバイトへ変換する。
+    ''' 空欄は未指定として True、数値でない・負・大きすぎる値は False。
+    ''' </summary>
+    Public Shared Function TryParseMegabytes(text As String,
+                                             ByRef bytes As Long?) As Boolean
+        bytes = Nothing
+        If String.IsNullOrWhiteSpace(text) Then Return True
+        Dim mb As Double
+        If Not Double.TryParse(text.Trim(), mb) OrElse mb < 0 OrElse
+           Double.IsNaN(mb) OrElse Double.IsInfinity(mb) Then Return False
+        Dim value = mb * 1024 * 1024
+        If value > Long.MaxValue Then Return False
+        bytes = CLng(value)
+        Return True
+    End Function
+
     ''' <summary>拡張子文字列("zip, .mp4;txt"等)を一覧へ分解する。</summary>
     Public Shared Function ParseExtensions(text As String) As List(Of String)
         Dim result As New List(Of String)

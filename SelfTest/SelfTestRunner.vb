@@ -368,6 +368,19 @@ Partial Public Module SelfTestRunner
         CheckEqual("ボリューム識別子: 候補から現在のルートを開ける",
                    "F:\漫画",
                    VolumeIdentity.FindRootAmongCandidates(guidDrives(0), candidates))
+        Dim dupSerialCandidates As New List(Of VolumeCandidate) From {
+            New VolumeCandidate With {.RootPath = "G:\", .Serial = "1A2B3C4D",
+                                      .Guid = "\\?\Volume{99999999-8888-7777-6666-555555555555}\"},
+            New VolumeCandidate With {.RootPath = "F:\", .Serial = "1A2B3C4D",
+                                      .Guid = "\\?\Volume{11111111-2222-3333-4444-555555555555}\"}
+        }
+        Dim guidDrive As New DriveRecord With {
+            .VolumeSerial = "1A2B3C4D",
+            .VolumeGuid = "\\?\Volume{11111111-2222-3333-4444-555555555555}\",
+            .LastKnownRootPath = "E:\漫画"}
+        CheckEqual("ボリューム識別子: シリアル重複時はGUID一致を優先",
+                   "F:\漫画",
+                   VolumeIdentity.FindRootAmongCandidates(guidDrive, dupSerialCandidates))
         Check("ボリューム識別子: 識別子なしは候補から探せない",
               VolumeIdentity.FindRootAmongCandidates(
                   New DriveRecord With {.LastKnownRootPath = "E:\"}, candidates) Is Nothing)
@@ -442,6 +455,17 @@ Partial Public Module SelfTestRunner
         Finally
             readme.LastWriteTimeUtc = originalWrite
         End Try
+        Dim parsedBytes As Long?
+        Check("絞り込み: サイズMB変換(1.5MB)",
+              SearchFilter.TryParseMegabytes("1.5", parsedBytes) AndAlso
+              parsedBytes.HasValue AndAlso parsedBytes.Value = 1572864L)
+        Check("絞り込み: サイズ空欄は未指定",
+              SearchFilter.TryParseMegabytes("", parsedBytes) AndAlso
+              Not parsedBytes.HasValue)
+        Check("絞り込み: 大きすぎるサイズは拒否(オーバーフロー防止)",
+              Not SearchFilter.TryParseMegabytes("1e20", parsedBytes))
+        Check("絞り込み: 負のサイズは拒否",
+              Not SearchFilter.TryParseMegabytes("-1", parsedBytes))
         CheckEqual("絞り込み: 条件なし・名前空は0件",
                    0, _service.Search(New SearchFilter()).Count)
     End Sub
@@ -522,5 +546,18 @@ Partial Public Module SelfTestRunner
         End Using
 
         File.SetAttributes(systemPath, FileAttributes.Normal)
+
+        ' 読めなかったサブツリー配下の前回索引は保持される(Codex指摘P1)
+        Dim previous As New List(Of FileEntry) From {
+            New FileEntry With {.RelativePath = "sub\keep.txt", .Name = "keep.txt"},
+            New FileEntry With {.RelativePath = "gone.txt", .Name = "gone.txt"},
+            New FileEntry With {.RelativePath = "seen.txt", .Name = "seen.txt"}}
+        Dim seenSet As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase) From {"seen.txt"}
+        Dim retained = Indexer.RetainInaccessible(
+            previous, seenSet, New List(Of String) From {"sub"})
+        CheckEqual("増分: 読めない配下の前回索引だけ保持",
+                   1, retained.Count)
+        Check("増分: 保持対象は読めない配下のファイル",
+              retained.Count = 1 AndAlso retained(0).RelativePath = "sub\keep.txt")
     End Sub
 End Module

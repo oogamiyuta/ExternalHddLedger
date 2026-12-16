@@ -146,18 +146,26 @@ Public Module VolumeIdentity
         If String.IsNullOrEmpty(drive.VolumeGuid) AndAlso
            String.IsNullOrEmpty(drive.VolumeSerial) Then Return Nothing
         Dim subPath = RootSubPath(drive.LastKnownRootPath)
-        For Each candidate In candidates
-            Dim guidMatch = Not String.IsNullOrEmpty(drive.VolumeGuid) AndAlso
-                String.Equals(candidate.Guid, drive.VolumeGuid,
-                              StringComparison.OrdinalIgnoreCase)
-            Dim serialMatch = Not String.IsNullOrEmpty(drive.VolumeSerial) AndAlso
-                String.Equals(candidate.Serial, drive.VolumeSerial,
-                              StringComparison.OrdinalIgnoreCase)
-            If guidMatch OrElse serialMatch Then
-                If subPath.Length = 0 Then Return candidate.RootPath
-                Return Path.Combine(candidate.RootPath, subPath)
-            End If
-        Next
+        ' シリアルが重複する別ボリュームを取り違えないよう、
+        ' まず全候補からGUID一致を探し、無ければシリアル一致に落とす
+        If Not String.IsNullOrEmpty(drive.VolumeGuid) Then
+            For Each candidate In candidates
+                If String.Equals(candidate.Guid, drive.VolumeGuid,
+                                 StringComparison.OrdinalIgnoreCase) Then
+                    If subPath.Length = 0 Then Return candidate.RootPath
+                    Return Path.Combine(candidate.RootPath, subPath)
+                End If
+            Next
+        End If
+        If Not String.IsNullOrEmpty(drive.VolumeSerial) Then
+            For Each candidate In candidates
+                If String.Equals(candidate.Serial, drive.VolumeSerial,
+                                 StringComparison.OrdinalIgnoreCase) Then
+                    If subPath.Length = 0 Then Return candidate.RootPath
+                    Return Path.Combine(candidate.RootPath, subPath)
+                End If
+            Next
+        End If
         Return Nothing
     End Function
 
