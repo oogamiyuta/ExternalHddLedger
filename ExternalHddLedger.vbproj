@@ -12,9 +12,9 @@
     <OptionExplicit>On</OptionExplicit>
     <OptionInfer>On</OptionInfer>
     <Nullable>disable</Nullable>
-    <Version>0.1.0</Version>
-    <AssemblyVersion>0.1.0.0</AssemblyVersion>
-    <FileVersion>0.1.0.0</FileVersion>
+    <Version>0.2.0</Version>
+    <AssemblyVersion>0.2.0.0</AssemblyVersion>
+    <FileVersion>0.2.0.0</FileVersion>
     <Product>外付けHDD索引台帳(無料版)</Product>
     <Description>外付けHDDやNASフォルダを索引化し、未接続でもファイル名検索できる台帳ツール(無料版)</Description>
     <Company>大狼ユタ</Company>

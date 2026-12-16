@@ -4,8 +4,10 @@
 ''' 有料版(非公開リポジトリ ExternalHddLedger_Pro)は無料版をサブモジュール参照し、
 ''' PRO定数と有料版専用コードを加えてビルドされる。
 ''' 実行時の切り替え(--edition等)は存在しない。
-''' 無料版: 索引3台まで、名前検索。
-''' 有料版(980円): 台数無制限、重複検出、差分索引、ラベル印刷、Discord通知。
+''' 無料版: 索引3台まで、名前検索+絞り込み検索、重複候補(同名・同サイズ)一覧、
+'''         増分再スキャン(進捗・キャンセル・スキップ理由ログ)、ボリューム識別子の追従。
+''' 有料版(980円): 台数無制限、複数HDD横断の重複検出+容量回収候補の提示、
+'''         未接続HDDからのコピー予約キュー、ラベル印刷、Discord通知。
 ''' </summary>
 Public Module EditionGate
 
@@ -29,13 +31,29 @@ Public Module EditionGate
         Return IsPro OrElse currentCount < FreeMaxDrives
     End Function
 
-    Public ReadOnly Property CanDetectDuplicates As Boolean
+    ''' <summary>重複候補(同名・同サイズ)一覧。無料版でも使える。</summary>
+    Public ReadOnly Property CanListDuplicateCandidates As Boolean
+        Get
+            Return True
+        End Get
+    End Property
+
+    ''' <summary>差分だけ更新する増分再スキャン。無料版でも使える。</summary>
+    Public ReadOnly Property CanIncrementalIndex As Boolean
+        Get
+            Return True
+        End Get
+    End Property
+
+    ''' <summary>複数HDD横断の重複検出と容量回収候補の提示。有料版のみ。</summary>
+    Public ReadOnly Property CanCrossDriveDuplicateAnalysis As Boolean
         Get
             Return IsPro
         End Get
     End Property
 
-    Public ReadOnly Property CanDifferentialIndex As Boolean
+    ''' <summary>未接続HDDからのコピー予約キューと接続時の自動実行。有料版のみ。</summary>
+    Public ReadOnly Property CanCopyQueue As Boolean
         Get
             Return IsPro
         End Get
@@ -60,6 +78,6 @@ Public Module EditionGate
     ''' <summary>有料版機能を無料版で呼んだときの案内文。</summary>
     Public Function ProOnlyMessage(featureName As String) As String
         Return $"{featureName}は有料版(980円)の機能です。" &
-               $"無料版では索引{FreeMaxDrives}台までと名前検索が使えます。"
+               $"無料版では索引{FreeMaxDrives}台まで、絞り込み検索、重複候補一覧、増分再スキャンが使えます。"
     End Function
 End Module

@@ -1,6 +1,7 @@
 Imports System.IO
 Imports System.Text
 Imports System.Text.Json
+Imports System.Threading
 
 ''' <summary>
 ''' 自動検証(--selftest)。一時フォルダだけを使い、実ドライブは走査しない。
@@ -41,6 +42,9 @@ Partial Public Module SelfTestRunner
             TestDifferentialIndex()
 #End If
             TestVolumeMatching()
+            TestFilteredSearch()
+            TestDuplicateCandidatesFree()
+            TestIncrementalIndex()
             TestRemoveDrive()
         Catch ex As Exception
             Record("selftest全体の実行", False,
@@ -166,8 +170,10 @@ Partial Public Module SelfTestRunner
         Check("有料版: IsProが真", EditionGate.IsPro)
         CheckEqual("有料版: 上限は無制限(-1)", -1, EditionGate.MaxDrives)
         Check("有料版: 100台登録済みでも追加可", EditionGate.CanAddDrive(100))
-        Check("有料版: 重複検出が使える", EditionGate.CanDetectDuplicates)
-        Check("有料版: 差分索引が使える", EditionGate.CanDifferentialIndex)
+        Check("有料版: 重複候補一覧が使える", EditionGate.CanListDuplicateCandidates)
+        Check("有料版: 増分再スキャンが使える", EditionGate.CanIncrementalIndex)
+        Check("有料版: 横断重複・回収提示が使える", EditionGate.CanCrossDriveDuplicateAnalysis)
+        Check("有料版: コピー予約が使える", EditionGate.CanCopyQueue)
         Check("有料版: ラベル印刷が使える", EditionGate.CanPrintLabels)
         Check("有料版: Discord通知が使える", EditionGate.CanDiscordNotify)
 #Else
@@ -175,12 +181,14 @@ Partial Public Module SelfTestRunner
         CheckEqual("無料版: 上限は3台", 3, EditionGate.MaxDrives)
         Check("無料版: 2台登録済みなら追加可", EditionGate.CanAddDrive(2))
         Check("無料版: 3台登録済みなら追加不可", Not EditionGate.CanAddDrive(3))
-        Check("無料版: 重複検出は不可", Not EditionGate.CanDetectDuplicates)
-        Check("無料版: 差分索引は不可", Not EditionGate.CanDifferentialIndex)
+        Check("無料版: 重複候補一覧は使える", EditionGate.CanListDuplicateCandidates)
+        Check("無料版: 増分再スキャンは使える", EditionGate.CanIncrementalIndex)
+        Check("無料版: 横断重複・回収提示は不可", Not EditionGate.CanCrossDriveDuplicateAnalysis)
+        Check("無料版: コピー予約は不可", Not EditionGate.CanCopyQueue)
         Check("無料版: ラベル印刷は不可", Not EditionGate.CanPrintLabels)
         Check("無料版: Discord通知は不可", Not EditionGate.CanDiscordNotify)
         Check("無料版: 案内文に有料版と価格が入る",
-              EditionGate.ProOnlyMessage("重複検出").Contains("有料版(980円)"))
+              EditionGate.ProOnlyMessage("コピー予約").Contains("有料版(980円)"))
 #End If
     End Sub
 
@@ -256,6 +264,8 @@ Partial Public Module SelfTestRunner
         Check("保存: 正規化済み名前も保持",
               loadedA.Entries.All(Function(e) e.NormalizedName.Length > 0))
 
+        Check("保存: ボリューム識別子欄が往復する",
+              loadedA.VolumeGuid IsNot Nothing AndAlso loadedA.VolumeSerial IsNot Nothing)
         Dim loadedService As New LedgerService(loaded)
         CheckEqual("保存: 読み込み直後でも検索できる",
                    2, loadedService.Search("てすと作品").Count)
@@ -332,6 +342,35 @@ Partial Public Module SelfTestRunner
         Check("ボリューム追従: 同じドライブ内の別フォルダは別対象",
               VolumeIdentity.FindMatchingDrive(
                   folderDrives, "1A2B3C4D", "E:\写真") Is Nothing)
+
+        Dim guidDrives As New List(Of DriveRecord) From {
+            New DriveRecord With {
+                .PhysicalLabel = "棚10", .VolumeSerial = "",
+                .VolumeGuid = "\\?\Volume{11111111-2222-3333-4444-555555555555}\",
+                .LastKnownRootPath = "E:\漫画"}
+        }
+        Dim guidMatched = VolumeIdentity.FindMatchingDrive(
+            guidDrives, "", "F:\漫画",
+            "\\?\volume{11111111-2222-3333-4444-555555555555}\")
+        Check("ボリューム識別子: GUIDで文字変更に追従",
+              guidMatched IsNot Nothing AndAlso guidMatched.PhysicalLabel = "棚10")
+        Check("ボリューム識別子: 別GUIDは不一致",
+              VolumeIdentity.FindMatchingDrive(
+                  guidDrives, "", "F:\漫画",
+                  "\\?\Volume{99999999-8888-7777-6666-555555555555}\") Is Nothing)
+
+        Dim candidates As New List(Of VolumeCandidate) From {
+            New VolumeCandidate With {.RootPath = "G:\", .Serial = "DEADBEEF",
+                                      .Guid = "\\?\Volume{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}\"},
+            New VolumeCandidate With {.RootPath = "F:\", .Serial = "",
+                                      .Guid = "\\?\Volume{11111111-2222-3333-4444-555555555555}\"}
+        }
+        CheckEqual("ボリューム識別子: 候補から現在のルートを開ける",
+                   "F:\漫画",
+                   VolumeIdentity.FindRootAmongCandidates(guidDrives(0), candidates))
+        Check("ボリューム識別子: 識別子なしは候補から探せない",
+              VolumeIdentity.FindRootAmongCandidates(
+                  New DriveRecord With {.LastKnownRootPath = "E:\"}, candidates) Is Nothing)
     End Sub
 
     ' ---------------- 10. 台帳から削除 ----------------
@@ -345,5 +384,143 @@ Partial Public Module SelfTestRunner
         CheckEqual("削除: 残り0台", 0, service.Data.Drives.Count)
         Check("削除: 実ファイルは消えていない",
               File.Exists(Path.Combine(_driveD, "その他\四台目.txt")))
+    End Sub
+
+    ' ---------------- 11. 絞り込み検索 ----------------
+
+    Private Sub TestFilteredSearch()
+        Dim byExt = _service.Search(New SearchFilter With {
+            .Extensions = SearchFilter.ParseExtensions("zip")})
+        CheckEqual("絞り込み: 拡張子zipで2件", 2, byExt.Count)
+        CheckEqual("絞り込み: 拡張子はドット・大小文字を問わない",
+                   1, _service.Search(New SearchFilter With {
+                       .Extensions = SearchFilter.ParseExtensions(".MP4")}).Count)
+        CheckEqual("絞り込み: 複数拡張子",
+                   3, _service.Search(New SearchFilter With {
+                       .Extensions = SearchFilter.ParseExtensions("zip,mp4")}).Count)
+        CheckEqual("絞り込み: 名前+拡張子",
+                   1, _service.Search(New SearchFilter With {
+                       .Query = "サンプル",
+                       .Extensions = SearchFilter.ParseExtensions("mp4")}).Count)
+        Dim allEntries = _service.Data.Drives.SelectMany(Function(d) d.Entries).ToList()
+        CheckEqual("絞り込み: サイズ下限(90バイト以上)",
+                   allEntries.Where(Function(e) e.Size >= 90).Count(),
+                   _service.Search(New SearchFilter With {
+                       .MinSizeBytes = 90}).Count)
+        CheckEqual("絞り込み: サイズ上限(10バイト以下)",
+                   allEntries.Where(Function(e) e.Size <= 10).Count(),
+                   _service.Search(New SearchFilter With {
+                       .MaxSizeBytes = 10}).Count)
+        CheckEqual("絞り込み: サイズ範囲(60〜90バイト)",
+                   allEntries.Where(Function(e) e.Size >= 60 AndAlso e.Size <= 90).Count(),
+                   _service.Search(New SearchFilter With {
+                       .MinSizeBytes = 60, .MaxSizeBytes = 90}).Count)
+
+        Dim driveA = _service.Data.Drives.First(
+            Function(d) d.PhysicalLabel = "棚1-ケースA")
+        CheckEqual("絞り込み: ドライブ指定でAの全件",
+                   driveA.Entries.Count,
+                   _service.Search(New SearchFilter With {
+                       .DriveId = driveA.Id}).Count)
+        CheckEqual("絞り込み: ドライブ指定+拡張子",
+                   1, _service.Search(New SearchFilter With {
+                       .DriveId = driveA.Id,
+                       .Extensions = SearchFilter.ParseExtensions("zip")}).Count)
+
+        Dim oldUtc = New DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+        Dim readme = driveA.Entries.First(Function(e) e.Name = "readme.txt")
+        Dim originalWrite = readme.LastWriteTimeUtc
+        readme.LastWriteTimeUtc = oldUtc
+        Try
+            CheckEqual("絞り込み: 更新日上限で古い1件だけ",
+                       1, _service.Search(New SearchFilter With {
+                           .ModifiedToUtc = oldUtc.AddDays(1)}).Count)
+            CheckEqual("絞り込み: 更新日下限で古い1件を除く",
+                       _service.Data.Drives.Sum(Function(d) d.Entries.Count) - 1,
+                       _service.Search(New SearchFilter With {
+                           .ModifiedFromUtc = oldUtc.AddDays(1)}).Count)
+        Finally
+            readme.LastWriteTimeUtc = originalWrite
+        End Try
+        CheckEqual("絞り込み: 条件なし・名前空は0件",
+                   0, _service.Search(New SearchFilter()).Count)
+    End Sub
+
+    ' ---------------- 12. 重複候補一覧(無料版) ----------------
+
+    Private Sub TestDuplicateCandidatesFree()
+        Dim groups = _service.FindDuplicateCandidates()
+        CheckEqual("重複候補: 2グループ(巻数表記ゆれ+同名同サイズ)", 2, groups.Count)
+        Check("重複候補: 各グループ2件",
+              groups.All(Function(g) g.Hits.Count = 2))
+        Check("重複候補: 複数HDD間にまたがる",
+              groups.All(Function(g) g.DriveCount() = 2))
+        Check("重複候補: 代表名が取れる",
+              groups.All(Function(g) g.DisplayName().Length > 0))
+    End Sub
+
+    ' ---------------- 13. 増分再スキャン(進捗・キャンセル・スキップ理由) ----------------
+
+    Private Sub TestIncrementalIndex()
+        Dim rootE = Path.Combine(_workDir, "driveE")
+        WriteFile(rootE, "a.txt", "aaaa")
+        WriteFile(rootE, "sub\b.txt", "bbbbbb")
+        WriteFile(rootE, "c.txt", "cc")
+        Dim service As New LedgerService(New LedgerData())
+        Dim progressCount = 0
+        Dim first = service.AddOrRefreshDrive(
+            rootE, "棚E", Sub(p) progressCount += 1)
+        Check("増分: 初回登録成功", first.Success, first.Message)
+        Check("増分: 進捗が通知される", progressCount > 0)
+        Check("増分: 初回はフル走査",
+              first.Index IsNot Nothing AndAlso Not first.Index.WasDifferential)
+
+        ' 追加1、更新1、削除1、不変1、システムファイル1(スキップ)
+        WriteFile(rootE, "d.txt", "dddd")
+        WriteFile(rootE, "a.txt", "aaaa-changed")
+        File.Delete(Path.Combine(rootE, "c.txt"))
+        Dim systemPath = Path.Combine(rootE, "system.dat")
+        File.WriteAllText(systemPath, "sys")
+        File.SetAttributes(systemPath, FileAttributes.System)
+
+        Dim second = service.RefreshDrive(first.Drive)
+        Check("増分: 再索引成功", second.Success, second.Message)
+        Check("増分: 差分として実行される",
+              second.Index IsNot Nothing AndAlso second.Index.WasDifferential)
+        CheckEqual("増分: 追加1件", 1, second.Index.Added)
+        CheckEqual("増分: 更新1件", 1, second.Index.Updated)
+        CheckEqual("増分: 削除1件", 1, second.Index.Removed)
+        CheckEqual("増分: 不変1件", 1, second.Index.Unchanged)
+        CheckEqual("増分: スキップ1件", 1, second.Index.Skipped)
+        Check("増分: スキップ理由ログが残る",
+              second.Index.SkipLog.Any(
+                  Function(line) line.Contains("system.dat") AndAlso
+                                 line.Contains("システムファイル")))
+        CheckEqual("増分: 合計3件", 3, second.Index.TotalFiles)
+
+        ' キャンセル: 前回索引が残る
+        Using cts As New CancellationTokenSource()
+            cts.Cancel()
+            Dim cancelled = service.RefreshDrive(first.Drive, Nothing, cts.Token)
+            Check("キャンセル: 失敗として返る", Not cancelled.Success)
+            Check("キャンセル: 理由にキャンセルと書かれている",
+                  cancelled.Message.Contains("キャンセル"))
+            CheckEqual("キャンセル: 前回索引が残る", 3, first.Drive.Entries.Count)
+        End Using
+
+        ' キャンセル: 新規登録は台帳に残らない
+        Dim rootF = Path.Combine(_workDir, "driveF")
+        WriteFile(rootF, "x.txt", "x")
+        Dim service2 As New LedgerService(New LedgerData())
+        Using cts As New CancellationTokenSource()
+            cts.Cancel()
+            Dim cancelledNew = service2.AddOrRefreshDrive(
+                rootF, "棚F", Nothing, cts.Token)
+            Check("キャンセル: 新規登録も失敗として返る", Not cancelledNew.Success)
+            CheckEqual("キャンセル: 新規登録は台帳に残らない",
+                       0, service2.Data.Drives.Count)
+        End Using
+
+        File.SetAttributes(systemPath, FileAttributes.Normal)
     End Sub
 End Module
