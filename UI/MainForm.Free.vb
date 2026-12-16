@@ -7,8 +7,12 @@ Imports System.Windows.Forms
 ''' </summary>
 Partial Public Class MainForm
 
-    Private Sub OnFindDuplicates(sender As Object, e As EventArgs)
-        ShowProGuide("重複検出")
+    Private Sub OnCrossDuplicates(sender As Object, e As EventArgs)
+        ShowProGuide("複数HDD横断の重複検出と容量回収候補の提示")
+    End Sub
+
+    Private Sub OnCopyQueue(sender As Object, e As EventArgs)
+        ShowProGuide("未接続HDDからのコピー予約キュー")
     End Sub
 
     Private Sub OnPrintLabels(sender As Object, e As EventArgs)
@@ -22,12 +26,23 @@ Partial Public Class MainForm
     Private Sub ShowProGuide(featureName As String)
         MessageBox.Show(
             EditionGate.ProOnlyMessage(featureName) & vbLf &
-            "有料版(980円)では、台数無制限・重複検出・差分索引・ラベル印刷・Discord通知が使えます。",
+            "有料版(980円)では、台数無制限・横断重複と容量回収候補・コピー予約・" &
+            "ラベル印刷・Discord通知が使えます。",
             "有料版の機能", MessageBoxButtons.OK, MessageBoxIcon.Information)
     End Sub
 
     ''' <summary>無料版ではDiscord通知を行わない。</summary>
     Private Function NotifyIndexCompleteAsync(result As ServiceResult) As Task
+        Return Task.CompletedTask
+    End Function
+
+    ''' <summary>無料版ではコピー予約の自動実行を行わない。</summary>
+    Private Function AfterDriveConnectedAsync(result As ServiceResult) As Task
+        Return Task.CompletedTask
+    End Function
+
+    ''' <summary>無料版では起動時のコピー予約確認を行わない。</summary>
+    Private Function CheckCopyQueueOnStartupAsync() As Task
         Return Task.CompletedTask
     End Function
 End Class
