@@ -44,6 +44,7 @@ Partial Public Module SelfTestRunner
             TestVolumeMatching()
             TestFilteredSearch()
             TestDuplicateCandidatesFree()
+            TestDriveComparison()
             TestIncrementalIndex()
             TestRemoveDrive()
         Catch ex As Exception
@@ -190,6 +191,7 @@ Partial Public Module SelfTestRunner
         Check("無料版: 案内文に有料版と価格が入る",
               EditionGate.ProOnlyMessage("コピー予約").Contains("有料版(980円)"))
 #End If
+        Check("HDD比較(色分け・集計)は無料版でも使える", EditionGate.CanCompareDrives)
     End Sub
 
     ' ---------------- 3. 索引作成と検索 ----------------
@@ -482,6 +484,104 @@ Partial Public Module SelfTestRunner
         Check("重複候補: 代表名が取れる",
               groups.All(Function(g) g.DisplayName().Length > 0))
     End Sub
+
+    ' ---------------- 12b. HDD比較(1台だけ/重複候補の色分け+ドライブ別集計) ----------------
+
+    Private Sub TestDriveComparison()
+        ' A/B/Cの索引済みデータで判定する。
+        ' 重複候補: テスト作品 第01巻.zip(A 100B)とてすと作品 第1巻.zip(B 100B)、
+        '           重複ファイル.bin(A/B 64B)。それ以外は1台だけ。
+        Dim result = _service.CompareDrives()
+        CheckEqual("HDD比較: 全件が判定される", 9, result.Hits.Count)
+        CheckEqual("HDD比較: 1台だけは5件", 5, result.OnlyCount())
+        CheckEqual("HDD比較: 重複候補は4件", 4, result.DuplicateCandidateCount())
+        Check("HDD比較: 重複候補は複数台にまたがる",
+              result.Hits.Where(Function(h) h.Kind = DriveComparisonKind.DuplicateCandidate).
+                  All(Function(h) h.DriveCount = 2 AndAlso h.CopyCount = 2))
+        Check("HDD比較: 1台だけは1台にしかない",
+              result.Hits.Where(Function(h) h.Kind = DriveComparisonKind.OnlyOnOneDrive).
+                  All(Function(h) h.DriveCount = 1))
+        Check("HDD比較: 重複は候補と明記される",
+              result.Hits.Where(Function(h) h.Kind = DriveComparisonKind.DuplicateCandidate).
+                  All(Function(h) h.Label().Contains("重複候補") AndAlso
+                                  h.Label().Contains("(2台)")))
+        Check("HDD比較: 1台だけの表示文",
+              result.Hits.Where(Function(h) h.Kind = DriveComparisonKind.OnlyOnOneDrive).
+                  All(Function(h) h.Label() = "1台だけ"))
+        Check("HDD比較: 重複候補が先に並ぶ",
+              result.Hits(0).Kind = DriveComparisonKind.DuplicateCandidate AndAlso
+              result.Hits(0).Hit.Entry.Size = 100)
+
+        ' ドライブ別集計(件数と容量)
+        CheckEqual("HDD比較: 集計は3台分", 3, result.Summaries.Count)
+        Dim summaryA = result.Summaries.First(
+            Function(x) x.Drive.PhysicalLabel = "棚1-ケースA")
+        CheckEqual("HDD比較: Aの全件数", 4, summaryA.TotalCount)
+        CheckEqual("HDD比較: Aの全容量", 219L, summaryA.TotalBytes)
+        CheckEqual("HDD比較: Aの1台だけ件数", 2, summaryA.OnlyCount)
+        CheckEqual("HDD比較: Aの1台だけ容量", 55L, summaryA.OnlyBytes)
+        CheckEqual("HDD比較: Aの重複候補件数", 2, summaryA.DuplicateCandidateCount)
+        CheckEqual("HDD比較: Aの重複候補容量", 164L, summaryA.DuplicateCandidateBytes)
+        Dim summaryB = result.Summaries.First(
+            Function(x) x.Drive.PhysicalLabel = "棚1-ケースB")
+        CheckEqual("HDD比較: Bの1台だけ件数", 1, summaryB.OnlyCount)
+        CheckEqual("HDD比較: Bの1台だけ容量", 200L, summaryB.OnlyBytes)
+        CheckEqual("HDD比較: Bの重複候補容量", 164L, summaryB.DuplicateCandidateBytes)
+        Dim summaryC = result.Summaries.First(
+            Function(x) x.Drive.PhysicalLabel = "棚2-ケースC")
+        CheckEqual("HDD比較: Cは全件1台だけ", 2, summaryC.OnlyCount)
+        CheckEqual("HDD比較: Cの重複候補は0件", 0, summaryC.DuplicateCandidateCount)
+        CheckEqual("HDD比較: Cの重複候補容量は0", 0L, summaryC.DuplicateCandidateBytes)
+        Check("HDD比較: 集計の内訳が合計と合う",
+              result.Summaries.All(
+                  Function(x) x.OnlyCount + x.DuplicateCandidateCount = x.TotalCount AndAlso
+                              x.OnlyBytes + x.DuplicateCandidateBytes = x.TotalBytes))
+
+        ' 同一ドライブ内にだけ複数ある場合・0バイト・同名でサイズ違い
+        Dim driveX As New DriveRecord With {.PhysicalLabel = "棚X"}
+        driveX.Entries.Add(MakeEntry("a\same.txt", 10))
+        driveX.Entries.Add(MakeEntry("b\same.txt", 10))
+        driveX.Entries.Add(MakeEntry("zero.dat", 0))
+        driveX.Entries.Add(MakeEntry("diff.bin", 10))
+        Dim driveY As New DriveRecord With {.PhysicalLabel = "棚Y"}
+        driveY.Entries.Add(MakeEntry("zero.dat", 0))
+        driveY.Entries.Add(MakeEntry("diff.bin", 20))
+        Dim synthetic As New LedgerService(New LedgerData With {
+            .Drives = New List(Of DriveRecord) From {driveX, driveY}})
+        Dim syntheticResult = synthetic.CompareDrives()
+        Dim sameHits = syntheticResult.Hits.Where(
+            Function(h) h.Hit.Entry.Name = "same.txt").ToList()
+        Check("HDD比較: 同一ドライブ内だけの複数は1台だけ",
+              sameHits.Count = 2 AndAlso
+              sameHits.All(Function(h) h.Kind = DriveComparisonKind.OnlyOnOneDrive AndAlso
+                                       h.DriveCount = 1 AndAlso h.CopyCount = 2))
+        Check("HDD比較: 同一ドライブ内の件数が併記される",
+              sameHits.All(Function(h) h.Label().Contains("同一ドライブ内2件")))
+        Check("HDD比較: 0バイトでも複数台にあれば重複候補",
+              syntheticResult.Hits.Where(Function(h) h.Hit.Entry.Name = "zero.dat").
+                  All(Function(h) h.Kind = DriveComparisonKind.DuplicateCandidate))
+        Check("HDD比較: 同名でもサイズが違えば1台だけ",
+              syntheticResult.Hits.Where(Function(h) h.Hit.Entry.Name = "diff.bin").
+                  All(Function(h) h.Kind = DriveComparisonKind.OnlyOnOneDrive))
+        Dim summaryX = syntheticResult.Summaries.First(
+            Function(x) x.Drive.PhysicalLabel = "棚X")
+        CheckEqual("HDD比較: Xの全容量", 30L, summaryX.TotalBytes)
+        CheckEqual("HDD比較: Xの重複候補は0バイト1件", 1, summaryX.DuplicateCandidateCount)
+        CheckEqual("HDD比較: Xの重複候補容量は0", 0L, summaryX.DuplicateCandidateBytes)
+
+        ' ドライブ未登録でも落ちない
+        Dim emptyResult = New LedgerService(New LedgerData()).CompareDrives()
+        Check("HDD比較: 未登録なら0件",
+              emptyResult.Hits.Count = 0 AndAlso emptyResult.Summaries.Count = 0)
+    End Sub
+
+    Private Function MakeEntry(relativePath As String, size As Long) As FileEntry
+        Dim name = Path.GetFileName(relativePath)
+        Return New FileEntry With {
+            .RelativePath = relativePath, .Name = name, .Size = size,
+            .NormalizedName = JapaneseNormalize.Normalize(name),
+            .NormalizedPath = JapaneseNormalize.Normalize(relativePath)}
+    End Function
 
     ' ---------------- 13. 増分再スキャン(進捗・キャンセル・スキップ理由) ----------------
 
