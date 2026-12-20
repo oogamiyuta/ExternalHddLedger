@@ -6,7 +6,8 @@ Imports System.Threading.Tasks
 Imports System.Windows.Forms
 
 ''' <summary>
-''' メイン画面。台帳一覧、索引(進捗・キャンセル)、絞り込み検索、重複候補一覧。
+''' メイン画面。台帳一覧、索引(進捗・キャンセル)、絞り込み検索、重複候補一覧、
+''' HDD比較(1台だけ/重複候補の色分け+ドライブ別集計)。
 ''' 横断重複・回収候補、コピー予約、ラベル印刷、Discord設定(いずれも有料版)の
 ''' ハンドラは無料版では MainForm.Free.vb の案内表示、有料版では有料版側の
 ''' MainForm.Pro.vb の実処理になる。
@@ -20,6 +21,8 @@ Partial Public Class MainForm
     Private _settings As AppSettings
     Private _indexCts As CancellationTokenSource
     Private _startupChecked As Boolean
+    ''' <summary>直近のHDD比較のドライブ別集計(Drive Id -> 集計)。索引が変わったら破棄する。</summary>
+    Private _comparisonSummaries As Dictionary(Of String, DriveComparisonSummary)
 
     Private ReadOnly _driveList As New ListView()
     Private ReadOnly _resultList As New ListView()
@@ -35,6 +38,7 @@ Partial Public Class MainForm
     Private ReadOnly _refreshButton As New Button()
     Private ReadOnly _removeButton As New Button()
     Private ReadOnly _duplicateButton As New Button()
+    Private ReadOnly _compareButton As New Button()
     Private ReadOnly _crossDuplicateButton As New Button()
     Private ReadOnly _copyQueueButton As New Button()
     Private ReadOnly _labelButton As New Button()
@@ -69,12 +73,13 @@ Partial Public Class MainForm
         Font = New Font("Yu Gothic UI", 9.5F)
 
         Dim topPanel As New FlowLayoutPanel With {
-            .Dock = DockStyle.Top, .Height = 42, .Padding = New Padding(6),
-            .WrapContents = False}
+            .Dock = DockStyle.Top, .Height = 84, .Padding = New Padding(6),
+            .WrapContents = True}
         SetupButton(_addButton, "フォルダを追加して索引", AddressOf OnAddDrive)
         SetupButton(_refreshButton, "選択を再索引", AddressOf OnRefreshDrive)
         SetupButton(_removeButton, "台帳から削除", AddressOf OnRemoveDrive)
         SetupButton(_duplicateButton, "重複候補一覧", AddressOf OnFindDuplicateCandidates)
+        SetupButton(_compareButton, "HDD比較(色分け)", AddressOf OnCompareDrives)
         SetupButton(_crossDuplicateButton, ProButtonText("横断重複・回収候補"),
                     AddressOf OnCrossDuplicates)
         SetupButton(_copyQueueButton, ProButtonText("コピー予約"),
@@ -84,7 +89,7 @@ Partial Public Class MainForm
         SetupButton(_cancelButton, "索引をキャンセル", AddressOf OnCancelIndex)
         _cancelButton.Enabled = False
         topPanel.Controls.AddRange({_addButton, _refreshButton, _removeButton,
-                                    _duplicateButton, _crossDuplicateButton,
+                                    _duplicateButton, _compareButton, _crossDuplicateButton,
                                     _copyQueueButton, _labelButton,
                                     _discordButton, _cancelButton})
         ' 無料版でも有料機能ボタンは押せる。押すと有料版の案内を表示する(MainForm.Free.vb)。
@@ -94,14 +99,16 @@ Partial Public Class MainForm
         _driveList.View = View.Details
         _driveList.FullRowSelect = True
         _driveList.GridLines = True
-        _driveList.Columns.Add("物理ラベル", 150)
+        _driveList.Columns.Add("物理ラベル", 130)
         _driveList.Columns.Add("ボリューム", 130)
-        _driveList.Columns.Add("最後のパス", 230)
+        _driveList.Columns.Add("最後のパス", 200)
         _driveList.Columns.Add("接続", 70)
         _driveList.Columns.Add("容量", 90)
         _driveList.Columns.Add("空き", 90)
-        _driveList.Columns.Add("ファイル数", 90)
-        _driveList.Columns.Add("最終索引", 130)
+        _driveList.Columns.Add("ファイル数", 80)
+        _driveList.Columns.Add("比較:1台だけ", 130)
+        _driveList.Columns.Add("比較:重複候補", 130)
+        _driveList.Columns.Add("最終索引", 120)
 
         Dim searchPanel As New FlowLayoutPanel With {
             .Dock = DockStyle.Top, .Height = 76, .Padding = New Padding(6),
@@ -139,9 +146,10 @@ Partial Public Class MainForm
         _resultList.View = View.Details
         _resultList.FullRowSelect = True
         _resultList.GridLines = True
-        _resultList.Columns.Add("ファイル名", 300)
+        _resultList.Columns.Add("判定", 150)
+        _resultList.Columns.Add("ファイル名", 260)
         _resultList.Columns.Add("ドライブ(物理ラベル)", 160)
-        _resultList.Columns.Add("相対パス", 340)
+        _resultList.Columns.Add("相対パス", 300)
         _resultList.Columns.Add("サイズ", 90)
         _resultList.Columns.Add("更新日", 120)
         _resultList.Columns.Add("接続", 80)
@@ -190,6 +198,15 @@ Partial Public Class MainForm
             item.SubItems.Add(JapaneseNormalize.FormatBytes(drive.TotalBytes))
             item.SubItems.Add(JapaneseNormalize.FormatBytes(drive.FreeBytes))
             item.SubItems.Add(drive.Entries.Count.ToString("N0"))
+            Dim summary As DriveComparisonSummary = Nothing
+            If _comparisonSummaries IsNot Nothing Then
+                _comparisonSummaries.TryGetValue(drive.Id, summary)
+            End If
+            item.SubItems.Add(If(summary Is Nothing, "-",
+                                 FormatCountBytes(summary.OnlyCount, summary.OnlyBytes)))
+            item.SubItems.Add(If(summary Is Nothing, "-",
+                                 FormatCountBytes(summary.DuplicateCandidateCount,
+                                                  summary.DuplicateCandidateBytes)))
             item.SubItems.Add(If(drive.LastIndexedAt.HasValue,
                                  drive.LastIndexedAt.Value.ToString("yyyy-MM-dd HH:mm"), "-"))
             If Not drive.IsConnected() Then item.ForeColor = Color.Gray
@@ -239,6 +256,7 @@ Partial Public Class MainForm
         _refreshButton.Enabled = Not busy
         _removeButton.Enabled = Not busy
         _duplicateButton.Enabled = Not busy
+        _compareButton.Enabled = Not busy
         _crossDuplicateButton.Enabled = Not busy
         _copyQueueButton.Enabled = Not busy
         _labelButton.Enabled = Not busy
@@ -286,6 +304,7 @@ Partial Public Class MainForm
             SetBusy(False)
 
             If result.Success Then
+                _comparisonSummaries = Nothing
                 _store.SaveLedger(_service.Data)
                 RefreshDriveList()
                 ShowSkipLogIfAny(result)
@@ -317,6 +336,7 @@ Partial Public Class MainForm
         _indexCts = Nothing
         SetBusy(False)
         If result.Success Then
+            _comparisonSummaries = Nothing
             _store.SaveLedger(_service.Data)
             RefreshDriveList()
             ShowSkipLogIfAny(result)
@@ -350,6 +370,7 @@ Partial Public Class MainForm
         If answer <> DialogResult.Yes Then Return
         Dim result = _service.RemoveDrive(drive)
         If result.Success Then
+            _comparisonSummaries = Nothing
             _store.SaveLedger(_service.Data)
             RefreshDriveList()
         End If
@@ -390,7 +411,8 @@ Partial Public Class MainForm
         _resultList.BeginUpdate()
         _resultList.Items.Clear()
         For Each hit In hits
-            Dim item As New ListViewItem(hit.Entry.Name) With {.Tag = hit}
+            Dim item As New ListViewItem("-") With {.Tag = hit}
+            item.SubItems.Add(hit.Entry.Name)
             item.SubItems.Add(hit.Drive.DisplayName())
             item.SubItems.Add(hit.Entry.RelativePath)
             item.SubItems.Add(JapaneseNormalize.FormatBytes(hit.Entry.Size))
@@ -414,6 +436,55 @@ Partial Public Class MainForm
         SetStatus($"重複候補: {groups.Count}グループ / {hits.Count}件" &
                   "(同名・同サイズ)。削除は行いません。")
     End Sub
+
+    ''' <summary>
+    ''' HDD比較。索引済みの全ドライブを突き合わせ、1台だけにあるファイル(青)と
+    ''' 複数台にまたがる重複候補(橙)を色分け表示し、ドライブ別の件数と容量を
+    ''' 台帳一覧の比較列へ集計する。重複候補は同名・同サイズの候補で、
+    ''' 内容の一致は確認していない(ハッシュ確定は有料版の機能)。
+    ''' </summary>
+    Private Sub OnCompareDrives(sender As Object, e As EventArgs)
+        If _service.Data.Drives.Count = 0 Then
+            SetStatus("台帳にドライブが登録されていません。先にフォルダを追加して索引してください。")
+            Return
+        End If
+        Dim result = _service.CompareDrives()
+        _comparisonSummaries = result.Summaries.ToDictionary(
+            Function(summary) summary.Drive.Id)
+        RefreshDriveList()
+        ShowComparisonHits(result.Hits)
+        SetStatus($"HDD比較: 1台だけ {result.OnlyCount():N0}件(青) / " &
+                  $"重複候補 {result.DuplicateCandidateCount():N0}件(橙)" &
+                  "(同名・同サイズの候補、内容の一致は未確認)。" &
+                  "ドライブ別の件数と容量は台帳一覧の比較列に表示しています。")
+    End Sub
+
+    Private Sub ShowComparisonHits(hits As IEnumerable(Of DriveComparisonHit))
+        _resultList.BeginUpdate()
+        _resultList.Items.Clear()
+        For Each comparisonHit In hits
+            Dim hit = comparisonHit.Hit
+            Dim item As New ListViewItem(comparisonHit.Label()) With {.Tag = hit}
+            item.SubItems.Add(hit.Entry.Name)
+            item.SubItems.Add(hit.Drive.DisplayName())
+            item.SubItems.Add(hit.Entry.RelativePath)
+            item.SubItems.Add(JapaneseNormalize.FormatBytes(hit.Entry.Size))
+            item.SubItems.Add(hit.Entry.LastWriteTimeUtc.ToLocalTime().
+                              ToString("yyyy-MM-dd HH:mm"))
+            item.SubItems.Add(If(hit.IsConnected, "接続中", "未接続"))
+            item.BackColor = If(
+                comparisonHit.Kind = DriveComparisonKind.DuplicateCandidate,
+                Color.FromArgb(254, 226, 199), Color.FromArgb(219, 234, 254))
+            If Not hit.IsConnected Then item.ForeColor = Color.Gray
+            _resultList.Items.Add(item)
+        Next
+        _resultList.EndUpdate()
+    End Sub
+
+    ''' <summary>件数と容量の表示(例: 3件 / 1.2MB)。0バイトは0Bと書く。</summary>
+    Private Shared Function FormatCountBytes(count As Integer, bytes As Long) As String
+        Return $"{count:N0}件 / {If(bytes = 0, "0B", JapaneseNormalize.FormatBytes(bytes))}"
+    End Function
 
     Private Sub OnResultDoubleClick(sender As Object, e As EventArgs)
         Dim hit = SelectedHit()

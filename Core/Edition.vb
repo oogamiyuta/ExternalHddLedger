@@ -5,6 +5,7 @@
 ''' PRO定数と有料版専用コードを加えてビルドされる。
 ''' 実行時の切り替え(--edition等)は存在しない。
 ''' 無料版: 索引3台まで、名前検索+絞り込み検索、重複候補(同名・同サイズ)一覧、
+'''         HDD比較(1台だけ/重複候補の色分け+ドライブ別集計、同名・同サイズの候補判定まで)、
 '''         増分再スキャン(進捗・キャンセル・スキップ理由ログ)、ボリューム識別子の追従。
 ''' 有料版(980円): 台数無制限、複数HDD横断の重複検出+容量回収候補の提示、
 '''         未接続HDDからのコピー予約キュー、ラベル印刷、Discord通知。
@@ -33,6 +34,17 @@ Public Module EditionGate
 
     ''' <summary>重複候補(同名・同サイズ)一覧。無料版でも使える。</summary>
     Public ReadOnly Property CanListDuplicateCandidates As Boolean
+        Get
+            Return True
+        End Get
+    End Property
+
+    ''' <summary>
+    ''' HDD比較(1台だけにあるファイルと重複候補の色分け+ドライブ別集計)。
+    ''' 同名・同サイズの候補判定までで、ハッシュによる確定は有料版の機能。
+    ''' 無料版でも使える。
+    ''' </summary>
+    Public ReadOnly Property CanCompareDrives As Boolean
         Get
             Return True
         End Get
@@ -78,6 +90,6 @@ Public Module EditionGate
     ''' <summary>有料版機能を無料版で呼んだときの案内文。</summary>
     Public Function ProOnlyMessage(featureName As String) As String
         Return $"{featureName}は有料版(980円)の機能です。" &
-               $"無料版では索引{FreeMaxDrives}台まで、絞り込み検索、重複候補一覧、増分再スキャンが使えます。"
+               $"無料版では索引{FreeMaxDrives}台まで、絞り込み検索、重複候補一覧、HDD比較(色分け・集計)、増分再スキャンが使えます。"
     End Function
 End Module

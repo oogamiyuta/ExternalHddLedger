@@ -21,7 +21,7 @@ Public Class ServiceResult
 End Class
 
 ''' <summary>
-''' 台帳への登録・再索引・横断検索・重複候補一覧。
+''' 台帳への登録・再索引・横断検索・重複候補一覧・HDD比較(色分け・ドライブ別集計)。
 ''' 無料版/有料版の制限はここで判定する(UIだけに頼らない)。
 ''' 横断重複の容量回収提示とコピー予約(有料版)は有料版側のコードにある。
 ''' </summary>
@@ -265,6 +265,75 @@ Partial Public Class LedgerService
             OrderByDescending(Function(g) g.Size).
             ThenBy(Function(g) g.DisplayName()).
             ToList()
+    End Function
+
+    ''' <summary>
+    ''' HDD比較。索引済みの全ドライブ(NASフォルダ含む)を突き合わせ、
+    ''' 同じ正規化名+同じサイズが1台のドライブにだけあるファイルを「1台だけ」、
+    ''' 複数台にまたがるものを「重複候補」と判定し、ドライブ別の件数と容量を集計する。
+    ''' 重複候補は同名・同サイズの候補にすぎず、内容の一致は確認していない
+    ''' (ハッシュによる確定は有料版の機能で、ここでは接続中ドライブの
+    ''' ハッシュ確認も行わない)。削除も容量回収の提示もしない。無料版でも使える。
+    ''' 同じドライブ内にだけ複数ある場合は「1台だけ」として扱い、件数を併記する。
+    ''' 0バイトのファイルも比較対象に含める(同名・同サイズの判定は同じ)。
+    ''' </summary>
+    Public Function CompareDrives() As DriveComparisonResult
+        ' まず正規化名+サイズごとに、存在するドライブと総件数を数える
+        Dim driveIdsByKey As New Dictionary(Of String, HashSet(Of String))
+        Dim copyCountByKey As New Dictionary(Of String, Integer)
+        For Each drive In Data.Drives
+            For Each entry In drive.Entries
+                Dim key = entry.NormalizedName & "|" & entry.Size.ToString()
+                Dim driveIds As HashSet(Of String) = Nothing
+                If Not driveIdsByKey.TryGetValue(key, driveIds) Then
+                    driveIds = New HashSet(Of String)()
+                    driveIdsByKey(key) = driveIds
+                End If
+                driveIds.Add(drive.Id)
+                Dim copies As Integer
+                copyCountByKey.TryGetValue(key, copies)
+                copyCountByKey(key) = copies + 1
+            Next
+        Next
+
+        Dim result As New DriveComparisonResult()
+        For Each drive In Data.Drives
+            Dim connected = drive.IsConnected()
+            Dim summary As New DriveComparisonSummary With {.Drive = drive}
+            For Each entry In drive.Entries
+                Dim key = entry.NormalizedName & "|" & entry.Size.ToString()
+                Dim driveCount = driveIdsByKey(key).Count
+                Dim kind = If(driveCount >= 2,
+                              DriveComparisonKind.DuplicateCandidate,
+                              DriveComparisonKind.OnlyOnOneDrive)
+                result.Hits.Add(New DriveComparisonHit With {
+                    .Hit = New SearchHit With {
+                        .Drive = drive, .Entry = entry, .IsConnected = connected},
+                    .Kind = kind,
+                    .DriveCount = driveCount,
+                    .CopyCount = copyCountByKey(key)})
+                summary.TotalCount += 1
+                summary.TotalBytes += entry.Size
+                If kind = DriveComparisonKind.DuplicateCandidate Then
+                    summary.DuplicateCandidateCount += 1
+                    summary.DuplicateCandidateBytes += entry.Size
+                Else
+                    summary.OnlyCount += 1
+                    summary.OnlyBytes += entry.Size
+                End If
+            Next
+            result.Summaries.Add(summary)
+        Next
+
+        ' 重複候補を先に、次に1台だけを、どちらもサイズの大きい順に並べる
+        result.Hits = result.Hits.
+            OrderByDescending(Function(h) h.Kind).
+            ThenByDescending(Function(h) h.Hit.Entry.Size).
+            ThenBy(Function(h) h.Hit.Entry.Name).
+            ThenBy(Function(h) h.Hit.Drive.DisplayName()).
+            ThenBy(Function(h) h.Hit.Entry.RelativePath).
+            ToList()
+        Return result
     End Function
 
 End Class

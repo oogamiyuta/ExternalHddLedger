@@ -92,6 +92,65 @@ Public Class DuplicateGroup
     End Function
 End Class
 
+''' <summary>
+''' HDD比較での判定。同じ正規化名+同じサイズのファイルが
+''' 1台のドライブにだけあるか、複数台にまたがるかで分ける。
+''' 複数台にあるものは同名・同サイズの「候補」で、内容の一致は確認していない
+''' (ハッシュによる確定は有料版の機能で、無料版では行わない)。
+''' </summary>
+Public Enum DriveComparisonKind
+    ''' <summary>このドライブにだけ存在する(他ドライブに同名・同サイズなし)。</summary>
+    OnlyOnOneDrive
+    ''' <summary>複数台に同名・同サイズがある重複候補(内容一致は未確認)。</summary>
+    DuplicateCandidate
+End Enum
+
+''' <summary>HDD比較の結果1件(ファイル1件とその判定)。</summary>
+Public Class DriveComparisonHit
+    Public Property Hit As SearchHit
+    Public Property Kind As DriveComparisonKind
+    ''' <summary>同じ正規化名+同じサイズが存在するドライブ台数。</summary>
+    Public Property DriveCount As Integer
+    ''' <summary>同じ正規化名+同じサイズのファイル総数(同一ドライブ内の複数件を含む)。</summary>
+    Public Property CopyCount As Integer
+
+    ''' <summary>判定の表示文。重複は「候補」と明記する。</summary>
+    Public Function Label() As String
+        If Kind = DriveComparisonKind.DuplicateCandidate Then
+            Return $"重複候補({DriveCount}台)"
+        End If
+        If CopyCount > 1 Then Return $"1台だけ(同一ドライブ内{CopyCount}件)"
+        Return "1台だけ"
+    End Function
+End Class
+
+''' <summary>HDD比較のドライブ別集計(件数と容量)。</summary>
+Public Class DriveComparisonSummary
+    Public Property Drive As DriveRecord
+    Public Property TotalCount As Integer
+    Public Property TotalBytes As Long
+    ''' <summary>1台だけにあるファイルの件数と容量。</summary>
+    Public Property OnlyCount As Integer
+    Public Property OnlyBytes As Long
+    ''' <summary>重複候補(同名・同サイズ、内容一致は未確認)の件数と容量。</summary>
+    Public Property DuplicateCandidateCount As Integer
+    Public Property DuplicateCandidateBytes As Long
+End Class
+
+''' <summary>HDD比較の結果全体(色分け表示用の一覧とドライブ別集計)。</summary>
+Public Class DriveComparisonResult
+    Public Property Hits As New List(Of DriveComparisonHit)
+    Public Property Summaries As New List(Of DriveComparisonSummary)
+
+    Public Function OnlyCount() As Integer
+        Return Hits.Where(Function(h) h.Kind = DriveComparisonKind.OnlyOnOneDrive).Count()
+    End Function
+
+    Public Function DuplicateCandidateCount() As Integer
+        Return Hits.Where(Function(h) h.Kind = DriveComparisonKind.DuplicateCandidate).Count()
+    End Function
+End Class
+
 ''' <summary>索引実行の結果統計。</summary>
 Public Class IndexResult
     Public Property TotalFiles As Integer
