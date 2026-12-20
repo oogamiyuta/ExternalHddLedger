@@ -23,6 +23,8 @@ Partial Public Class MainForm
     Private _startupChecked As Boolean
     ''' <summary>直近のHDD比較のドライブ別集計(Drive Id -> 集計)。索引が変わったら破棄する。</summary>
     Private _comparisonSummaries As Dictionary(Of String, DriveComparisonSummary)
+    ''' <summary>結果一覧にHDD比較を表示中か(台帳変更時に古い判定行を消すため)。</summary>
+    Private _showingComparison As Boolean
 
     Private ReadOnly _driveList As New ListView()
     Private ReadOnly _resultList As New ListView()
@@ -304,7 +306,7 @@ Partial Public Class MainForm
             SetBusy(False)
 
             If result.Success Then
-                _comparisonSummaries = Nothing
+                InvalidateComparison()
                 _store.SaveLedger(_service.Data)
                 RefreshDriveList()
                 ShowSkipLogIfAny(result)
@@ -336,7 +338,7 @@ Partial Public Class MainForm
         _indexCts = Nothing
         SetBusy(False)
         If result.Success Then
-            _comparisonSummaries = Nothing
+            InvalidateComparison()
             _store.SaveLedger(_service.Data)
             RefreshDriveList()
             ShowSkipLogIfAny(result)
@@ -370,7 +372,7 @@ Partial Public Class MainForm
         If answer <> DialogResult.Yes Then Return
         Dim result = _service.RemoveDrive(drive)
         If result.Success Then
-            _comparisonSummaries = Nothing
+            InvalidateComparison()
             _store.SaveLedger(_service.Data)
             RefreshDriveList()
         End If
@@ -408,6 +410,7 @@ Partial Public Class MainForm
     End Sub
 
     Private Sub ShowHits(hits As IEnumerable(Of SearchHit))
+        _showingComparison = False
         _resultList.BeginUpdate()
         _resultList.Items.Clear()
         For Each hit In hits
@@ -460,6 +463,7 @@ Partial Public Class MainForm
     End Sub
 
     Private Sub ShowComparisonHits(hits As IEnumerable(Of DriveComparisonHit))
+        _showingComparison = True
         _resultList.BeginUpdate()
         _resultList.Items.Clear()
         For Each comparisonHit In hits
@@ -479,6 +483,18 @@ Partial Public Class MainForm
             _resultList.Items.Add(item)
         Next
         _resultList.EndUpdate()
+    End Sub
+
+    ''' <summary>
+    ''' 台帳が変わったら比較集計を破棄し、比較表示中の結果行も消す
+    ''' (削除したドライブの行や古い判定が残らないようにする)。
+    ''' </summary>
+    Private Sub InvalidateComparison()
+        _comparisonSummaries = Nothing
+        If _showingComparison Then
+            _resultList.Items.Clear()
+            _showingComparison = False
+        End If
     End Sub
 
     ''' <summary>件数と容量の表示(例: 3件 / 1.2MB)。0バイトは0Bと書く。</summary>
