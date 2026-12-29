@@ -100,3 +100,8 @@ Releaseビルドしてください。手順は `Installer\README.md` を参照�
 
 外部からのコントリビューションを受け入れる場合は、
 有料版への取り込み可否を含め、権利関係の確認が必要になります。
+
+## 有料版・セット（BOOTH）
+
+- 有料版（980円）: https://booth.pm/ja/items/9392025?utm_source=github&utm_medium=readme&utm_campaign=hddledger
+- 販売者・自宅サーバーセット（自宅サーバー構築パックStep1〜3＋外付けHDD索引台帳＋BOOTH売上台帳、単品合計3,940円→2,980円、2027年1月5日まで）: https://booth.pm/ja/items/9402110?utm_source=github&utm_medium=readme&utm_campaign=set20270105
